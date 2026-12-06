@@ -264,13 +264,13 @@ There's nothing to install.
 **Locally:** download or clone the repo and open `index.html` in a modern browser (Chrome, Edge, Firefox, Safari).
 
 ```bash
-git clone https://github.com/Rikkicmd/hot_aisle.git
-cd hot_aisle
+git clone https://github.com/Rikkicmd/Hot_Aisle.git
+cd Hot_Aisle
 # open index.html, or serve the folder:
 python3 -m http.server 8000   # then visit http://localhost:8000
 ```
 
-**GitHub Pages:** in the repo go to *Settings → Pages*, set the source to *Deploy from a branch*, choose `main` and `/ (root)`. The game will then be served at `https://rikkicmd.github.io/hot_aisle/`.
+**GitHub Pages:** in the repo go to *Settings → Pages*, set the source to *Deploy from a branch*, choose `main` and `/ (root)`. The game will then be served at `https://rikkicmd.github.io/Hot_Aisle/`.
 
 Fonts (Pixelify Sans, Chakra Petch, VT323) load from Google Fonts. Offline, the game falls back to system fonts and works the same. Saves and Academy progress are stored in your browser's `localStorage`.
 
@@ -279,7 +279,7 @@ Fonts (Pixelify Sans, Chakra Petch, VT323) load from Google Fonts. Offline, the 
 ## Project structure
 
 ```
-hot_aisle/
+Hot_Aisle/
 ├── index.html      Layout, styles and script includes
 ├── data.js         Equipment, customers, Datapedia glossary, Academy lessons and quizzes, IP helpers
 ├── cli.js          AW+-style CLI engine: parser, config model, show commands, ping, MAC table
