@@ -15,7 +15,7 @@ function cell(x,y){return x<0||y<0||x>=GW||y>=GH?{t:'wall'}:S.grid[y*GW+x]}
 function baseState(mode){
   S={v:2,mode,lesson:null,money:mode==='sandbox'?1e7:40000,rep:mode==='sandbox'?100:20,day:1,grid:Array(GW*GH).fill(null),racks:{},core:{x:1,y:6,sw:null},contracts:[],offers:[],tickets:[],
      isp:0,outage:0,wave:0,genRun:0,nid:1,stats:{lived:0,rev:0,rode:0,genRide:0,gpu:false,streak:0,best:0,tix:0,green:false},log:[],won:false,over:false,delta:0,events:true,flags:{}};
-  const c=defCfg('core-sw-01',true);S.core.sw={run:c,start:clone(c)};
+  advBase(mode);S.v=3;const c=defCfg('core-sw-01',true);S.core.sw={run:c,start:clone(c)};
   S.grid[6*GW+0]={t:'fibre'};S.grid[6*GW+1]={t:'core'};
   sessions={};activeSess=null;sel=null;tool=null;elSel=null;
 }
@@ -64,8 +64,9 @@ const racks=()=>Object.values(S.racks).sort((a,b)=>a.n-b.n);
 const rackByNum=n=>racks().find(r=>r.n===n);
 const liveN=()=>S.contracts.filter(c=>c.st==='live').length;
 const count=t=>S.grid.filter(c=>c&&c.t===t).length;
-const secScore=()=>count('cctv')*B.cctv.sec+count('access')*B.access.sec;
+const secScore=()=>count('cctv')*B.cctv.sec+count('access')*B.access.sec+(S.staff?guards():0);
 const rackHeat=r=>.1+r.devs.reduce((a,d)=>a+DEV[d.k].kw,0);
+const coolHeat=r=>{let h=rackHeat(r);if(S.tech&&S.tech.liquid)h-=r.devs.filter(d=>d.k==='gpu').length*DEV.gpu.kw*.7;return h};
 const usedU=r=>r.devs.reduce((a,d)=>a+DEV[d.k].u,0);
 const dirty=sw=>JSON.stringify(sw.run)!==JSON.stringify(sw.start);
 const gwOf=c=>{const sn=subnet(c.net.base,c.net.len);return n2ip(c.net.rule==='last'?sn.last:sn.first)};
@@ -80,23 +81,23 @@ function air(r){
     if(q.x===ix&&q.y===iy&&ex===r.x&&ey===r.y)res.recirc=true;
     if(q.x+DX[q.dir]===ix&&q.y+DY[q.dir]===iy&&q.dir===(r.dir+2)%4)res.contained=true}
   if(ic&&ic.t==='rack'&&!res.recirc)res.blocked=true;
-  res.f=(res.recirc||res.blocked)?.6:res.contained?1.15:1;
+  res.f=(res.recirc||res.blocked)?.6:res.contained?(S.tech&&S.tech.contain?1.3:1.15):1;
   if(!r.blank&&r.devs.length&&usedU(r)<41)res.f*=.9;
   return res;
 }
 function airTxt(r){const a=air(r);return a.recirc?'BREATHING EXHAUST (recirculation)':a.blocked?'INTAKE BLOCKED':a.contained?'cold aisle, contained':'OK'}
 function coolAlloc(){
-  const cool={};racks().forEach(r=>cool[r.id]=0);const f=S.wave>0?.7:1;
-  S.grid.forEach((c,i)=>{if(!c||c.t!=='cool')return;const x=i%GW,y=i/GW|0;
-    const near=racks().filter(r=>Math.max(Math.abs(x-r.x),Math.abs(y-r.y))<=B.cool.r);const tot=near.reduce((a,r)=>a+rackHeat(r),0);
-    near.forEach(r=>cool[r.id]+=B.cool.cap*f*(tot?rackHeat(r)/tot:1/near.length))});
+  const cool={};racks().forEach(r=>cool[r.id]=0);const f=(S.wave>0?.7:1)*(S.dr===S.day?.85:1)*(S.staff?facilBonus():1);
+  S.grid.forEach((c,i)=>{if(!c||(c.t!=='cool'&&c.t!=='inrow')||(S.broken&&S.broken[i]))return;const x=i%GW,y=i/GW|0,b=B[c.t];
+    const near=racks().filter(r=>Math.max(Math.abs(x-r.x),Math.abs(y-r.y))<=b.r);const tot=near.reduce((a,r)=>a+coolHeat(r),0);
+    near.forEach(r=>cool[r.id]+=b.cap*f*(tot?coolHeat(r)/tot:1/near.length))});
   return cool;
 }
-const coolers=r=>S.grid.filter((c,i)=>c&&c.t==='cool'&&Math.max(Math.abs(i%GW-r.x),Math.abs((i/GW|0)-r.y))<=B.cool.r).length;
+const coolers=r=>S.grid.filter((c,i)=>c&&(c.t==='cool'||c.t==='inrow')&&Math.max(Math.abs(i%GW-r.x),Math.abs((i/GW|0)-r.y))<=B[c.t].r).length;
 function fac(){
-  let it=0,cl=count('cool')*.5;for(const r of racks()){const h=rackHeat(r);it+=h;cl+=h*.45/air(r).f}
-  const loss=count('ups')?it*.05:0,over=.3+it*.04,total=it+cl+loss+over+.4;
-  return{it,cool:cl,total,cap:count('power')*B.power.kw,ups:count('ups')*B.ups.kw,gen:count('gen')*B.gen.kw,pue:it>.2?total/it:0};
+  const T_=S.tech||{};let it=0,cl=working('cool')*.5+working('inrow')*.3;for(const r of racks()){it+=rackHeat(r);cl+=coolHeat(r)*.45/air(r).f}
+  if(T_.free)cl*=.7;const loss=working('ups')?it*.05*(T_.liion?.5:1):0,over=.3+it*.04,total=it+cl+loss+over+.4;
+  return{it,cool:cl,total,cap:count('power')*B.power.kw,ups:working('ups')*B.ups.kw*(T_.liion?1.5:1),gen:working('gen')*B.gen.kw,pue:it>.2?total/it:0};
 }
 const bwUsed=ex=>S.contracts.filter(c=>(c.st==='live'||c.st==='down')&&c!==ex).reduce((a,c)=>a+c.mbps,0);
 const fireCovers=r=>S.grid.some((c,i)=>c&&c.t==='fire'&&Math.max(Math.abs(i%GW-r.x),Math.abs((i/GW|0)-r.y))<=B.fire.r);
@@ -122,7 +123,7 @@ function path(c){
   else if(!cf.vlans[v])why=`VLAN ${v} not created on ${cf.host}`;else if(!carries(u,v))why=`Uplink ${uplinkName(r)} on ${cf.host} isn't trunking VLAN ${v}`;
   hop('up','Rack uplink',!why,why,`${cf.host} receives it on ${uplinkName(r)}${lagActive(r)?' (a 2-port LAG)':''}, reads the VLAN ${v} tag and looks up the server's MAC address.`);
   const bad=c.ports.filter(p=>{const q=cf.ports[p];return q.g||q.m!=='access'||q.v!==v}),sh=c.ports.filter(p=>cf.ports[p].s);
-  why=sh.length?`${fmtPorts(sh)} on ${cf.host} is shut down (admin-down)`:bad.length?`${fmtPorts(bad)} not untagged in VLAN ${v}`:'';
+  why=sh.length?`${fmtPorts(sh)} on ${cf.host} is shut down (admin-down)`:bad.length?`${fmtPorts(bad)} not untagged in VLAN ${v}`:(r.loop&&r.loop.v===v&&loopOn(r))?`Broadcast storm in VLAN ${v} on ${cf.host}: frames are looping between two ports`:'';
   hop('acc','Access port',!why,why,`The tag is stripped and the frame goes out of ${fmtPorts(c.ports)} untagged.`);
   why=S.outage?'No power':r.pwrOff?`RACK-${r.n} lost power: no A+B PDUs during feed maintenance`:r.temp>45?`Rack too hot (${r.temp|0}°C), so the servers have shut down`:'';
   const dv=r.devs.find(d=>d.c===c.id);
@@ -131,6 +132,7 @@ function path(c){
 }
 function issues(c){
   const out=path(c).filter(h=>!h.ok).map(h=>h.why);const f=fac(),r=S.racks[c.rack];
+  if(S.nr&&S.nr[c.id]===S.day)out.push('Null-routed during a DDoS attack');if(S.ddos===S.day&&c.st!=='pending')out.push('Upstream link saturated by a DDoS attack');
   if(c.sec&&secScore()<c.sec)out.push(`Security score ${secScore()}, needs ${c.sec}`);
   if(c.ups&&f.ups<f.total)out.push(`Needs UPS covering the full ${f.total.toFixed(1)} kW hall load`);
   if(c.dual&&r&&!r.dual)out.push(`Needs A+B PDUs on RACK-${r.n}`);
@@ -180,13 +182,13 @@ function feedMaint(){
 function trip(msg){S.outage=1;rebootAll('Power lost. Rebooting');toast(msg+'. Every switch rebooted, so any config you hadn’t saved is gone.','bad');beep('bad');log(msg)}
 function thermalStep(rate){
   const cool=coolAlloc();
-  for(const r of racks()){const h=rackHeat(r),a=air(r),eff=cool[r.id]*a.f;
+  for(const r of racks()){const h=coolHeat(r),a=air(r),eff=cool[r.id]*a.f;
     let target=eff>0?18+12*(h/eff):30+h*15;if(a.recirc)target+=3;
     r.temp+=(target-r.temp)*rate;
     if(S.mode==='academy')continue;
     if(r.temp>52)r.hot++;else r.hot=0;
     if(r.hot>=3){
-      if(fireCovers(r)){S.money-=1500;r.temp=30;r.hot=0;S.rep-=2;toast(`FIRE in RACK-${r.n}! Suppression discharged. Gas refill £1,500`,'bad');log(`Fire suppressed in RACK-${r.n}`)}
+      if(fireCovers(r)){S.money-=1500;r.temp=30;r.hot=0;S.rep-=2;ach('fire');toast(`FIRE in RACK-${r.n}! Suppression discharged. Gas refill £1,500`,'bad');log(`Fire suppressed in RACK-${r.n}`)}
       else{toast(`RACK-${r.n} caught fire and burned out. No suppression in range.`,'bad');log(`RACK-${r.n} destroyed by fire`);beep('bad');
         S.contracts.filter(c=>c.rack===r.id).forEach(c=>{c.st='ended';S.rep-=10});S.contracts=S.contracts.filter(c=>c.st!=='ended');
         S.grid[r.y*GW+r.x]=null;delete S.racks[r.id];delete sessions[r.id];if(activeSess===r.id)activeSess=null;if(sel&&sel.x===r.x&&sel.y===r.y)sel=null}}
@@ -200,12 +202,14 @@ const FAULTS={
 };
 function fault(c,type){
   const r=S.racks[c.rack];if(!r)return;const dv=pick(r.devs.filter(d=>d.c===c.id));const F=FAULTS[type];
+  if(type==='loop'){if(!loopFault(c))fault(c,'shut');return}
   const sw=F.core?S.core.sw:r.sw;F.f(sw.run,c,dv);F.f(sw.start,c,dv);
-  S.tickets.push({id:S.nid++,cid:c.id,type,text:F.t(c,dv),hint:F.h,age:0,showHint:false});
+  S.tickets.push({id:S.nid++,cid:c.id,type,text:F.t(c,dv),hint:F.h,age:0,showHint:!!(S.tech&&S.tech.dcim),fx:{p:dv.p}});
 }
 function opticFail(r){
   r.optic=false;
   if(lagActive(r)&&!r.sw.run.ports[23].s){toast(`Optic failed on RACK-${r.n} port1.0.24. The LAG kept everyone up. Replace it when you can.`,'warn');log(`Optic failed on RACK-${r.n} (LAG held)`);return}
+  if(jobsOn()&&S.staff.some(w=>w.role==='tech')){S.money-=UPG.optic.c;queueJob({type:'optic',key:'o'+r.id,rid:r.id,label:`Replace optic in RACK-${r.n}`})}
   const c=S.contracts.find(k=>k.rack===r.id&&k.st==='live');
   if(c)S.tickets.push({id:S.nid++,cid:c.id,type:'optic',text:`Everything we have in RACK-${r.n} dropped at the same time.`,hint:'show interface brief on the rack: is port1.0.24 down? Replace the optic from the Inspect panel, or build a LAG so one optic can’t take you down.',age:0,showHint:false});
   toast(`Something just dropped in RACK-${r.n}…`,'bad');beep('bad');
@@ -216,7 +220,8 @@ function resolveTickets(){
       S.stats.tix++;log(`Resolved ticket for ${c.cust}`);beep('ok');return false}return true});
 }
 function day(){
-  S.day++;S.outage=0;racks().forEach(r=>r.pwrOff=false);if(S.genRun>0)S.genRun--;
+  S.day++;S.outage=0;racks().forEach(r=>{r.pwrOff=(r.offUntil||0)>=S.day;if(r.pwrOff)rebootDev(r.id,'Rack powered down')});if(S.genRun>0)S.genRun--;
+  const pay=advDay();
   const f=fac(),ev=S.events;
   if(f.total>f.cap)trip(`Breaker tripped: ${f.total.toFixed(1)} kW load on ${f.cap} kW supply`);
   else if(ev){
@@ -227,8 +232,8 @@ function day(){
   }
   if(S.wave>0)S.wave--;else if(ev&&Math.random()<.03){S.wave=4;toast('Heatwave! Cooling capacity down 30% for 4 days','warn');log('Heatwave began')}
   thermalStep(.6);
-  if(ev&&Math.random()<.025){const c=racks().filter(r=>r.devs.length&&r.optic!==false);if(c.length)opticFail(pick(c))}
-  if(ev&&Math.random()<.055&&liveN()>=2&&S.rep>=8&&S.tickets.length<3){const c=pick(S.contracts.filter(k=>k.st==='live'));fault(c,pick(['shut','vlan','trunk','svi']));toast(`New trouble ticket from ${c.cust}`,'warn');beep('bad')}
+  if(ev&&Math.random()<.025*S.evm){const c=racks().filter(r=>r.devs.length&&r.optic!==false);if(c.length)opticFail(pick(c))}
+  if(ev&&Math.random()<.055*S.evm*(S.tech.dcim?.7:1)&&liveN()>=2&&S.rep>=8&&S.tickets.length<3){const c=pick(S.contracts.filter(k=>k.st==='live'));fault(c,pick(['shut','vlan','trunk','svi','loop']));toast(`New trouble ticket from ${c.cust}`,'warn');beep('bad')}
   S.offers.forEach(o=>o.exp--);S.offers=S.offers.filter(o=>o.exp>0);
   if(S.offers.length<(S.mode==='sandbox'?5:3)&&Math.random()<(S.mode==='sandbox'?.8:.4))makeOffer();
   let inc=0,breach=false;
@@ -246,7 +251,7 @@ function day(){
   }
   S.contracts=S.contracts.filter(c=>c.st!=='ended');S.tickets.forEach(t=>t.age++);resolveTickets();
   S.rep=Math.max(0,S.rep);
-  const cost=f.total*3+50+racks().length*8+ISP[S.isp].day;S.delta=inc-cost;S.money+=S.delta;S.stats.rev+=inc;
+  const cost=eCost(f)+(S.opt.jobs?20:50)+racks().length*8+ISP[S.isp].day+pay;S.delta=inc-cost;S.money+=S.delta;S.stats.rev+=inc;
   if(S.mode==='sandbox')S.money=1e7;
   if(breach)S.stats.streak=0;else if(liveN()>=3)S.stats.streak++;S.stats.best=Math.max(S.stats.best,S.stats.streak);
   if(liveN()>=5&&fac().pue<=1.6)S.stats.green=true;
@@ -309,14 +314,16 @@ function spr(g,t,x,y,f,o={}){
   case'fibre':r(0,8,16,8,'#b85c14');r(0,9,16,2,'#ffad5c');{const p=(f>>1)%20;r(p-3,11,3,3,'#fff1c4')}r(14,2,10,20,'#2f383c');r(15,3,8,18,'#3f4a4f');for(let i=0;i<5;i++)r(17,5+i*3,4,1,bl&&i%2?'#3dff8a':'#ffad5c');break;
   case'core':r(0,0,24,24,'#040708');r(1,1,22,22,'#163049');r(1,1,22,3,'#0e2235');for(let j=0;j<4;j++)for(let i=0;i<9;i++){const ph=((f>>2)+i*3+j*7)%9;r(3+i*2,7+j*3,1,1,ph>2?'#3dff8a':'#156b38')}
     r(3,20,18,2,o.dirty?(bl?'#ffc24b':'#4d3a10'):'#4fb3ff');break;
+  case'inrow':r(5,1,14,22,'#4f6874');r(6,2,12,20,'#c3d6de');for(let i=0;i<6;i++)r(7,4+i*3,10,1,((f>>2)+i)%3?'#7f9aa7':'#e9f5fa');r(6,20,12,2,'#4fb3ff');r(15,3,2,1,bl?'#3dff8a':'#156b38');break;
+  case'solar':r(3,18,2,5,'#666');r(19,18,2,5,'#666');r(1,3,22,16,'#cfd6da');r(2,4,20,14,'#1b2b4a');for(let i=0;i<4;i++)r(2+i*5,4,1,14,'#3b5a8a');for(let j=0;j<3;j++)r(2,8+j*4,20,1,'#3b5a8a');r(4+((f>>3)%16),5,2,2,'#bfe3ff');break;
   case'sell':for(let i=0;i<14;i++){r(4+i,4+i,3,3,'#ff4d5e');r(17-i,4+i,3,3,'#ff4d5e')}break;
   }
 }
 function floor(g,x,y,k){
-  g.fillStyle=k==='cold'?'#203640':k==='hot'?'#3a2a28':'#262f33';g.fillRect(x,y,T,T);
-  g.fillStyle='#2f3b40';g.fillRect(x,y,T,1);g.fillRect(x,y,1,T);g.fillStyle='#1a2225';g.fillRect(x+T-1,y,1,T);g.fillRect(x,y+T-1,T,1);
-  if(k==='cold'){g.fillStyle='#3d7896';for(let a=4;a<22;a+=4)for(let b=4;b<22;b+=4)g.fillRect(x+a,y+b,1,1)}
-  if(k==='hot'){g.fillStyle='#4d3330';for(let a=3;a<22;a+=6)g.fillRect(x+a,y+3,2,18)}
+  g.fillStyle=k==='cold'?FL.cold:k==='hot'?FL.hot:FL.base;g.fillRect(x,y,T,T);
+  g.fillStyle=FL.hi;g.fillRect(x,y,T,1);g.fillRect(x,y,1,T);g.fillStyle=FL.lo;g.fillRect(x+T-1,y,1,T);g.fillRect(x,y+T-1,T,1);
+  if(k==='cold'){g.fillStyle=FL.dot;for(let a=4;a<22;a+=4)for(let b=4;b<22;b+=4)g.fillRect(x+a,y+b,1,1)}
+  if(k==='hot'){g.fillStyle=FL.hotl;for(let a=3;a<22;a+=6)g.fillRect(x+a,y+3,2,18)}
 }
 function techSpr(g,x,y){x|=0;y|=0;const r=(a,b,w,h,c)=>{g.fillStyle=c;g.fillRect(x+a,y+b,w,h)};const st=tech.tx!==null&&(frame>>3)%2;
   r(-3,-12,7,3,'#ffd23f');r(-2,-9,5,4,'#e8b48a');r(-3,-5,7,6,'#ff9f1c');r(-3,-3,7,1,'#f2f2f2');r(-3,1,3,5-(st?1:0),'#2d3a4a');r(1,1,3,5-(st?0:1),'#2d3a4a');r(-4,6,9,1,'#0006')}
@@ -324,7 +331,7 @@ function techSpr(g,x,y){x|=0;y|=0;const r=(a,b,w,h,c)=>{g.fillStyle=c;g.fillRect
 /* ================= map render ================= */
 const cv=$('#map'),ctx=cv.getContext('2d');cv.width=GW*T;cv.height=GH*T;
 function draw(){
-  const coolSet=new Set();S.grid.forEach((c,i)=>{if(c&&c.t==='cool'){const x=i%GW,y=i/GW|0;for(let a=-2;a<=2;a++)for(let b=-2;b<=2;b++)coolSet.add((y+b)*GW+(x+a))}});
+  const coolSet=new Set();S.grid.forEach((c,i)=>{if(c&&(c.t==='cool'||c.t==='inrow')&&!(S.broken&&S.broken[i])){const x=i%GW,y=i/GW|0,rr=B[c.t].r;for(let a=-rr;a<=rr;a++)for(let b=-rr;b<=rr;b++)coolSet.add((y+b)*GW+(x+a))}});
   const kind={};
   racks().forEach(r=>{const ix=r.x+DX[r.dir],iy=r.y+DY[r.dir],ex=r.x-DX[r.dir],ey=r.y-DY[r.dir];
     if(coolSet.has(iy*GW+ix))kind[iy*GW+ix]=kind[iy*GW+ix]==='hot'?'mix':'cold';
@@ -334,7 +341,7 @@ function draw(){
     if(c.t==='rack'){const r=S.racks[c.id];const tags=[...new Set(r.devs.map(d=>d.c))].map(id=>{const k=S.contracts.find(z=>z.id===id);return k?COL[k.ti%COL.length]:'#888'});
       const down=S.contracts.some(k=>k.rack===r.id&&k.st==='down')||r.pwrOff;
       spr(ctx,'rack',x*T,y*T,frame,{dir:r.dir,n:Math.min(8,r.devs.length),tags,hot:r.temp>32,down,dirty:dirty(r.sw),seed:r.n,n0:r.n,optic:r.optic,dual:r.dual});
-      if(r.temp>30&&r.devs.length&&Math.random()<(r.temp-28)/50){const ex=x-DX[r.dir],ey=y-DY[r.dir];parts.push({x:ex*T+4+Math.random()*16,y:ey*T+6+Math.random()*12,l:40,c:r.temp>40?'#ff4d3d':'#ff9f45',vy:-.3})}}
+      if(SET.fx&&r.temp>30&&r.devs.length&&Math.random()<(r.temp-28)/50){const ex=x-DX[r.dir],ey=y-DY[r.dir];parts.push({x:ex*T+4+Math.random()*16,y:ey*T+6+Math.random()*12,l:40,c:r.temp>40?'#ff4d3d':'#ff9f45',vy:-.3})}}
     else{spr(ctx,c.t,x*T,y*T,frame,{seed:i,run:S.genRun>0,dirty:c.t==='core'&&dirty(S.core.sw)});
       if(c.t==='gen'&&S.genRun>0&&frame%6===0)parts.push({x:x*T+18,y:y*T+1,l:50,c:'#9aa4a8',vy:-.35})}});
   if(heat){
@@ -345,10 +352,10 @@ function draw(){
   parts=parts.filter(p=>p.l-->0);parts.forEach(p=>{p.y+=p.vy;p.x+=Math.sin((p.l+p.y)/5)*.25;ctx.globalAlpha=Math.min(1,p.l/30);ctx.fillStyle=p.c;ctx.fillRect(p.x|0,p.y|0,2,2)});ctx.globalAlpha=1;
   if(tech.tx!==null){const dx=tech.tx-tech.x,dy=tech.ty-tech.y,d=Math.hypot(dx,dy);if(d<1.5){tech.tx=null}else{tech.x+=dx/d*1.6;tech.y+=dy/d*1.6}}
   else if(frame%240===0&&Math.random()<.5){tech.tx=Math.max(T,Math.min((GW-1)*T,tech.x+rnd(-3,3)*T));tech.ty=Math.max(T,Math.min((GH-1)*T,tech.y+rnd(-2,2)*T))}
-  techSpr(ctx,tech.x,tech.y);
+  drawAdv(ctx);if(S.staff&&S.staff.length)drawStaff(ctx);else techSpr(ctx,tech.x,tech.y);
   if(sel){ctx.strokeStyle='#ffc24b';ctx.lineWidth=1;ctx.setLineDash([3,3]);ctx.lineDashOffset=-(frame>>2);ctx.strokeRect(sel.x*T+.5,sel.y*T+.5,T-1,T-1);ctx.setLineDash([])}
   if(hover&&tool){
-    const {x,y}=hover,c=cell(x,y),badT=tool==='sell'?(!c||c.t==='fibre'||c.t==='core'):(!!c||S.money<B[tool].c);
+    const {x,y}=hover,c=cell(x,y),badT=tool==='sell'?(!c||c.t==='fibre'||c.t==='core'):(!!c||S.money<B[tool].c||!leased(x));
     const rr=B[tool].r;if(rr&&!badT){ctx.fillStyle=tool==='fire'?'rgba(255,77,94,.12)':'rgba(79,179,255,.16)';ctx.fillRect((x-rr)*T,(y-rr)*T,(rr*2+1)*T,(rr*2+1)*T)}
     ctx.globalAlpha=.65;if(tool!=='sell')spr(ctx,tool,x*T,y*T,frame,{dir:rot,n:0});ctx.globalAlpha=1;
     if(tool==='rack'&&!badT){chev(x+DX[rot],y+DY[rot],(rot+2)%4,'#4fb3ff');chev(x-DX[rot],y-DY[rot],(rot+2)%4,'#ff6a3d')}
@@ -370,19 +377,22 @@ function renderTop(){
   const pc=f.pue===0?'':f.pue<=1.5?'var(--ok)':f.pue<=1.8?'var(--warn)':'var(--hot)';
   const items=A?[[`Lesson ${S.lesson+1}`,LESSONS[S.lesson].t]]:[['Day '+S.day,S.wave?'Heatwave!':S.outage?'POWER OUT':'Clear skies'],[S.mode==='sandbox'?'Sandbox':fm(S.money),S.mode==='sandbox'?'unlimited money':(S.delta>=0?'+':'')+fm(S.delta)+'/day'],[`${tierName()} · ${Math.round(S.rep)}`,'Reputation']];
   items.push([`${f.total.toFixed(1)}/${f.cap} kW`,`Power${f.ups?' · UPS '+f.ups:''}${f.gen?' · Gen '+f.gen:''}`],[f.pue?f.pue.toFixed(2):'–',`${wk('pue','PUE')}`],[`${(bw/1000).toFixed(1)}/${ISP[S.isp].mbps/1000} Gb`,'Bandwidth'],[secScore(),'Security']);
+  if(!A&&S.opt.energy)items.push([`×${S.ePrice.toFixed(2)}`,'Energy price']);if(!A&&S.staff.length)items.push([S.staff.length,`Staff${S.jobs.length?' · '+S.jobs.length+' jobs':''}`]);if(!A&&S.res)items.push([`${S.res.left}d`,'R&D: '+RES[S.res.id].n]);
+  $('#bRnd').hidden=A||!S.opt.research;$('#bStats').hidden=A;
   $('#stats').innerHTML=items.map(([b,s],i)=>`<div class="st"><b style="${(!A&&i===1&&S.money<0)||(f.total>f.cap*.9&&b.includes('kW'))?'color:var(--bad)':s.includes('PUE')?'color:'+pc:''}">${b}</b><span>${s}</span></div>`).join('');
 }
 function renderTools(){
   const t=$('#tools');let h='',cat='';
   TOOLS.forEach((k,i)=>{if(B[k].cat!==cat){cat=B[k].cat;h+=`<h3>${cat}</h3>`}
-    h+=`<button class="tool${tool===k?' on':''}" data-t="${k}" title="${i+1}: ${esc(B[k].d)}" ${k!=='sell'&&S.money<B[k].c?'disabled':''}><canvas width="24" height="24" data-ic="${k}"></canvas><div><b>${B[k].n}</b><span>${k==='sell'?'50% back':fm(B[k].c)} · ${i+1}</span></div></button>`;
+    const lock=B[k].req&&!S.tech[B[k].req],key=k==='sell'?'Del':i<9?i+1:i===9?0:'';
+    h+=`<button class="tool${tool===k?' on':''}${lock?' lock':''}" data-t="${k}" title="${esc(B[k].d)}" ${lock||(k!=='sell'&&S.money<B[k].c)?'disabled':''}><canvas width="24" height="24" data-ic="${k}"></canvas><div><b>${B[k].n}</b><span>${lock?'Needs R&D':k==='sell'?'50% back':fm(B[k].c)}${key!==''?' · '+key:''}</span></div></button>`;
     if(k==='rack')h+=`<button class="tool rot" data-rot="1" title="R: rotate the next rack"><span class="arw" style="transform:rotate(${rot*90}deg)">▼</span><div><b>Rotate: front faces ${DIRN[rot]}</b><span>R key</span></div></button>`});
   t.innerHTML=h;t.querySelectorAll('canvas[data-ic]').forEach(c=>spr(c.getContext('2d'),c.dataset.ic,0,0,0,{dir:rot,n:3}));
 }
 const chipsOf=c=>{const q=[`<span class="chip">${wk('vlan','VLAN')} ${c.vlan}</span>`,`<span class="chip">${c.mbps>=1000?c.mbps/1000+' Gbps':c.mbps+' Mbps'}</span>`];
   if(c.sec)q.push(`<span class="chip w">Security ≥ ${c.sec}</span>`);if(c.ups)q.push(`<span class="chip w">${wk('ups','UPS')}</span>`);if(c.dual)q.push(`<span class="chip w">${wk('ab','A+B power')}</span>`);if(c.lag)q.push(`<span class="chip w">${wk('lag','LAG uplink')}</span>`);return q.join('')};
 function kit(d){const n={};d.forEach(k=>n[k]=(n[k]||0)+1);return Object.entries(n).map(([k,v])=>`${v}× ${DEV[k].n}`).join(', ')}
-const autoOK=()=>S.mode==='sandbox'||(S.mode==='career'&&S.stats.lived>=5);
+const autoOK=()=>S.mode==='sandbox'||(S.mode==='career'&&(S.stats.lived>=5||S.tech.ansible));
 function cCard(c){
   const col=COL[c.ti%COL.length];
   if(c.st==='offer')return`<div class="card"><div class="hd"><span class="nm"><i class="dot" style="background:${col}"></i>${esc(c.cust)}</span><span class="money">${fm(c.rent)}/day</span></div>
@@ -394,10 +404,10 @@ function cCard(c){
   return`<div class="card"><div class="hd"><span class="nm"><i class="dot" style="background:${col}"></i>${esc(c.cust)}</span>${tg}</div>
     <div class="sub">${kit(c.d)}${S.mode!=='academy'?` · ${fm(c.rent)}/day${c.st!=='pending'?` · ${c.left}d left`:''}`:''}</div><div class="chips">${chipsOf(c)}</div>
     <div class="sub">${wk('cidr',netTxt(c))}${c.ips.length?` · servers ${c.ips[0]}${c.ips.length>1?'–'+c.ips[c.ips.length-1].split('.').pop():''}`:''}</div>
-    <div class="sub">${r?`RACK-${r.n} · ${fmtPorts(c.ports)} · uplink ${uplinkName(r)} · core port1.0.${r.n}`:'Not racked yet. Select a rack and install.'}</div>
+    <div class="sub">${r?`RACK-${r.n} · ${fmtPorts(c.ports)} · uplink ${uplinkName(r)} · core port1.0.${r.n}`:(S.jobs.some(j=>j.type==='install'&&j.cid===c.id)?'Install job queued for your technicians.':'Not racked yet. Select a rack and install.')}</div>
     ${S.mode==='academy'&&LESSONS[S.lesson].nonet?'<p class="sub">Network setup isn’t part of this lesson.</p>':is.length?`<ul class="chk">${is.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:'<ul class="chk good"><li>All checks passing</li></ul>'}
     <div class="row">${r?`<button class="btn sm" data-act="go" data-id="${c.rack}">Rack</button><button class="btn sm" data-act="con" data-id="${c.rack}">Console</button><button class="btn sm" data-act="con" data-id="core">Core</button><button class="btn sm" data-act="trace" data-id="${c.id}">Packet trace</button>`:''}
-    ${r&&c.st==='pending'&&autoOK()&&is.length?`<button class="btn sm pri" data-act="auto" data-id="${c.id}">Auto-provision${S.mode==='career'?' £300':''}</button>`:''}</div></div>`;
+    ${r&&c.st==='pending'&&autoOK()&&is.length?`<button class="btn sm pri" data-act="auto" data-id="${c.id}">Auto-provision${S.mode==='career'&&!S.tech.ansible?' £300':''}</button>`:''}</div></div>`;
 }
 let lastPanel='';
 function renderPanel(force){
@@ -408,6 +418,7 @@ function renderPanel(force){
     if(!A&&!autoOK())h+=`<p class="sub">Provision 5 customers by hand to unlock ${wk('iac','automation')}.</p>`;
   }else if(tab==='ins')h=inspector();
   else if(tab==='net')h=netView();
+  else if(tab==='staff')h=staffView();
   else if(tab==='tix'){
     h+=`<h2>Trouble tickets</h2>`+(S.tickets.length?S.tickets.map(t=>{const c=S.contracts.find(k=>k.id===t.cid);if(!c)return'';const r=S.racks[c.rack];
       return`<div class="card tix"><div class="hd"><span class="nm"><i class="dot" style="background:${COL[c.ti%COL.length]}"></i>${esc(c.cust)}</span><span class="tag down">OPEN ${t.age}d</span></div>
@@ -421,6 +432,7 @@ function renderPanel(force){
 }
 function inspector(){
   const c=sel&&cell(sel.x,sel.y);
+  if(sel&&!leased(sel.x)){const L=nextLease();return`<h2>Leased to someone else</h2><p class="sub">This part of the building isn’t yours yet. Take the next section to grow the hall (columns ${S.lease+1}–${L.to}).</p><div class="row"><button class="btn pri" data-act="lease" ${S.money<L.c?'disabled':''}>Lease the next section: ${fm(L.c)}</button></div>`}
   if(!c)return'<div class="empty">Click something on the floor to inspect it.<br><br>Racks show their elevation, airflow, upgrades and a console button.</div>';
   if(c.t==='rack'){
     const r=S.racks[c.id],cool=(coolAlloc()[r.id]||0)*air(r).f,hh=rackHeat(r),a=air(r);
@@ -429,7 +441,7 @@ function inspector(){
     <div class="kv"><span>${wk('inlet','Inlet temp')}</span><b style="color:${tc}">${r.temp.toFixed(1)}°C</b><span>Heat / cooling</span><b>${hh.toFixed(1)} / ${cool.toFixed(1)} kW</b>
     <span>${wk('aisle','Airflow')}</span><b style="color:${a.recirc||a.blocked?'var(--hot)':a.contained?'var(--ok)':'inherit'}">${airTxt(r)}</b><span>Front faces</span><b>${DIRN[r.dir]}</b>
     <span>Space</span><b>${usedU(r)}/41 U</b><span>Switch ports</span><b>${r.devs.length}/22 used</b><span>Config</span><b style="color:${dirty(r.sw)?'var(--warn)':'var(--ok)'}">${dirty(r.sw)?'Unsaved changes':'Saved'}</b>
-    <span>Uplink</span><b style="color:${uplinkUp(r)?'inherit':'var(--bad)'}">${uplinkName(r)}${lagActive(r)?' (LAG)':''}${r.optic===false?' · optic FAILED':''}</b><span>Fire cover</span><b>${fireCovers(r)?'Yes':'None'}</b></div>
+    ${r.loop?`<span>Patch audit</span><b style="color:var(--bad)">Rogue cable port1.0.${r.loop.a} ⇄ port1.0.${r.loop.b} <button class="btn xs" data-act="unplug">Remove</button></b>`:''}<span>Uplink</span><b style="color:${uplinkUp(r)?'inherit':'var(--bad)'}">${uplinkName(r)}${lagActive(r)?' (LAG)':''}${r.optic===false?' · optic FAILED':''}</b><span>Fire cover</span><b>${fireCovers(r)?'Yes':'None'}</b></div>
     <div class="bar"><i style="width:${Math.min(100,Math.max(3,(r.temp-15)/35*100))}%;background:${tc}"></i></div>
     <div class="row"><button class="btn pri" data-act="con" data-id="${r.id}">Console</button><button class="btn" data-act="rot" data-d="-1" title="Rotate anticlockwise">⟲</button><button class="btn" data-act="rot" data-d="1" title="Rotate clockwise">⟳</button>${r.devs.length?'':'<button class="btn dng" data-act="demo">Demolish</button>'}</div>
     <h3>Upgrades</h3><div class="row">
@@ -450,11 +462,13 @@ function inspector(){
   if(c.t==='core'){const cf=S.core.sw.run;return`<div class="hd2"><h2>Core switch</h2><span class="tag off">${esc(cf.host)}</span></div><p class="sub">A ${wk('core','Layer 3 core')}. Port 1.0.N goes down to RACK-N (pre-bundled to both rack uplinks). Port 1.0.24 goes up to your carrier. It is every customer’s ${wk('gw','default gateway')} through ${wk('svi','SVIs')}.</p>
     <div class="kv"><span>VLANs</span><b>${Object.keys(cf.vlans).length-1}</b><span>Gateways (SVIs)</span><b>${Object.values(cf.svi).filter(s=>s.ip).length}</b><span>Config</span><b style="color:${dirty(S.core.sw)?'var(--warn)':'var(--ok)'}">${dirty(S.core.sw)?'Unsaved changes':'Saved'}</b></div>
     <div class="row"><button class="btn pri" data-act="con" data-id="core">Open console</button></div>`}
-  if(c.t==='fibre'){const nx=ISP[S.isp+1];return`<h2>Fibre entry</h2><p class="sub">Your carrier’s handoff. It lands on core port1.0.24.</p><div class="kv"><span>Plan</span><b>${ISP[S.isp].n}</b><span>Cost</span><b>${fm(ISP[S.isp].day)}/day</b><span>In use</span><b>${bwUsed()} Mbps</b></div>
-    ${nx?`<button class="btn pri" data-act="isp" ${S.money<nx.up?'disabled':''}>Upgrade to ${nx.n}: ${fm(nx.up)}</button><span class="sub">then ${fm(nx.day)}/day</span>`:'<span class="sub">Top plan reached.</span>'}`}
+  if(c.t==='fibre'){const nx0=ISP[S.isp+1],nx=nx0&&(!nx0.req||S.tech[nx0.req])?nx0:null;return`<h2>Fibre entry</h2><p class="sub">Your carrier’s handoff. It lands on core port1.0.24.</p><div class="kv"><span>Plan</span><b>${ISP[S.isp].n}</b><span>Cost</span><b>${fm(ISP[S.isp].day)}/day</b><span>In use</span><b>${bwUsed()} Mbps</b></div>
+    ${nx?`<button class="btn pri" data-act="isp" ${S.money<nx.up?'disabled':''}>Upgrade to ${nx.n}: ${fm(nx.up)}</button><span class="sub">then ${fm(nx.day)}/day</span>`:`<span class="sub">${nx0?'Research 100G optics to unlock the next plan.':'Top plan reached.'}</span>`}`}
   const b=B[c.t];let ex='';const f=fac();
   if(c.t==='cool'){const n=racks().filter(r=>Math.max(Math.abs(sel.x-r.x),Math.abs(sel.y-r.y))<=2);ex=`<div class="kv"><span>Racks served</span><b>${n.map(r=>'RACK-'+r.n).join(', ')||'none'}</b><span>Capacity</span><b>${S.wave?(B.cool.cap*.7).toFixed(1)+' kW (heatwave)':B.cool.cap+' kW'}</b></div>`}
-  if(c.t==='ups'||c.t==='gen'||c.t==='power')ex=`<div class="kv"><span>Hall load</span><b>${f.total.toFixed(1)} kW</b><span>${c.t==='power'?'Supply':c.t==='ups'?'UPS cover':'Generator cover'}</span><b>${c.t==='power'?f.cap:c.t==='ups'?f.ups:f.gen} kW</b></div>`;
+  const ii=sel.y*GW+sel.x;if(['cool','inrow','ups','gen'].includes(c.t)&&S.opt.failures)ex+=`<div class="kv"><span>${wk('wear','Wear')}</span><b style="color:${S.broken[ii]?'var(--bad)':(S.wear[ii]||0)>50?'var(--warn)':'inherit'}">${S.broken[ii]?'FAILED':Math.round(S.wear[ii]||0)+'%'}</b></div><div class="row"><button class="btn sm${S.broken[ii]?' pri':''}" data-act="maint">${S.broken[ii]?(jobsOn()?'Queue repair':'Call contractor £600'):(jobsOn()?'Queue service (£150 parts)':'Service now £150')}</button></div>`;
+  if(c.t==='inrow')ex+=`<p class="sub">${wk('inrow','In-row cooling')}</p>`;
+  if(c.t==='ups'||c.t==='gen'||c.t==='power')ex+=`<div class="kv"><span>Hall load</span><b>${f.total.toFixed(1)} kW</b><span>${c.t==='power'?'Supply':c.t==='ups'?'UPS cover':'Generator cover'}</span><b>${c.t==='power'?f.cap:c.t==='ups'?f.ups:f.gen} kW</b></div>`;
   return`<h2>${b.n}</h2><p class="sub">${esc(b.d)}</p>${ex}<div class="row"><button class="btn dng" data-act="demo">Demolish (+${fm(b.c/2)})</button></div>`;
 }
 function netView(){
@@ -487,6 +501,7 @@ function hint(){
   if(S.mode==='academy'){const L=LESSONS[S.lesson],st=goalStates(),i=st.indexOf(false);t=i<0?'All objectives done. <b>Take the quiz</b> in the Lesson tab.':`<b>Next:</b> ${L.goals[i][0]}.`}
   else{const off=S.offers.find(o=>o.tut);
     if(off&&!S.contracts.length)t=`Welcome! Accept <b>Halfpenny Hosting</b> in the Customers tab. New here? The <b>Academy</b> (Menu) teaches everything step by step.`;
+    else if(jobsOn()&&S.jobs.some(j=>!S.staff.some(w=>JOBS[j.type].r.includes(w.role))))t=`A job is waiting with nobody to do it. Hire someone in the <b>Staff</b> tab.`;
     else if(!rs.length)t=`Pick <b>Rack + switch</b> (key 1). Press <b>R</b> to choose which way its front faces, then click the floor.`;
     else if(rs.some(r=>!coolers(r)))t=`A rack has no cooling. Place a <b>CRAC unit</b> within 2 tiles (key 2). Keep its front (LED side) clear: that’s the air intake.`;
     else{const p=S.contracts.find(c=>c.st==='pending'&&!c.rack);
@@ -507,10 +522,10 @@ function render(){renderTop();renderTools();renderPanel();hint()}
 function toast(m,k='info'){const d=document.createElement('div');d.className='toast '+k;d.textContent=m;const ts=$('#toasts');ts.prepend(d);while(ts.children.length>3)ts.lastChild.remove();setTimeout(()=>d.remove(),6000)}
 function log(m){S.log.push(`Day ${S.day}: ${m}`);if(S.log.length>60)S.log.shift()}
 function save(){if(S.mode==='academy')return;try{localStorage.setItem(SAVE,JSON.stringify(S))}catch(e){}}
-function loadSave(){try{const s=JSON.parse(localStorage.getItem(SAVE));if(s&&s.v===2&&s.grid)return s}catch(e){}return null}
+function loadSave(){try{const s=JSON.parse(localStorage.getItem(SAVE));if(s&&(s.v===2||s.v===3)&&s.grid)return migrate(s)}catch(e){}return null}
 function prog(){try{return JSON.parse(localStorage.getItem(PROG))||{}}catch(e){return{}}}
 function setProg(i,sc){try{const p=prog();p[i]=Math.max(p[i]||0,sc);localStorage.setItem(PROG,JSON.stringify(p))}catch(e){}}
-function walkTo(x,y){tech.tx=x*T+12;tech.ty=y*T+22}
+function walkTo(x,y){if(S.staff&&S.staff.length)return;tech.tx=x*T+12;tech.ty=y*T+22}
 
 /* ================= academy ================= */
 const H={
@@ -535,9 +550,9 @@ function titleScreen(){
   modal(`<div class="ttl"><div class="big"><span class="c">HOT</span><span class="h">AISLE</span></div><p class="tag2">Build a data centre. Wire it. Keep it alive.</p>
   <div class="menu">
    ${sv?`<button class="mi pri" data-m="cont"><b>Continue</b><span>${sv.mode==='sandbox'?'Sandbox':'Career'} · day ${sv.day}${sv.mode==='career'?' · '+fm(sv.money):''}</span></button>`:''}
-   <button class="mi" data-m="career"><b>New career</b><span>Start with £40,000, one power feed and a fibre line. Reach Tier IV.</span></button>
+   <button class="mi" data-m="career"><b>New career</b><span>Pick a difficulty and which systems you want: staff, R&D, expansion, energy market, failures, incidents. Reach Tier IV.</span></button>
    <button class="mi" data-m="acad"><b>Academy</b><span>${LESSONS.length} hands-on lessons with quizzes, from rack units to troubleshooting. ${done}/${LESSONS.length} done.</span></button>
-   <button class="mi" data-m="sandbox"><b>Sandbox</b><span>Unlimited money, every customer, events you trigger yourself.</span></button>
+   <button class="mi" data-m="sandbox"><b>Sandbox</b><span>Unlimited money, every customer, all research unlocked, events you trigger yourself.</span></button>
    <button class="mi" data-m="wiki"><b>Datapedia</b><span>${GLOSS.length} plain-English explanations of data centre and networking terms.</span></button>
   </div><p class="sub cr">© 2026 Rikki Keene</p></div>`,'title');
 }
@@ -632,8 +647,9 @@ function manual(){
 <li><b>Heat.</b> Over 45°C servers shut down. Over 52°C for 3 days the rack catches fire unless suppression is within 4 tiles.</li>
 <li><b>Redundancy.</b> Optics fail. A ${wk('lag','LAG')} on ports 23–24 keeps a rack up.</li>
 <li><b>Tickets.</b> Customers report symptoms, not causes. Diagnose with show commands; the packet trace shows the broken hop.</li></ul>
+<h3>Staff and the rest</h3><ul><li><b>Staff:</b> technicians rack kit, fit upgrades and swap optics; network engineers work tickets (you can read exactly what they typed in the event log); facilities engineers service kit before it fails; security officers raise your security score. Jobs take time, so plan ahead.</li><li><b>R&D</b> unlocks in-row and liquid cooling, solar, Li-ion UPS, DDoS scrubbing, automation and 100G fibre.</li><li><b>Stats</b> shows your history and achievements. <b>Settings</b> has themes, sound and the optional systems.</li><li>Drag the console by its title bar, resize it from the corner, or maximise it.</li></ul>
 <h3>Commands</h3><table>${[['show lldp neighbors','Which server is on which port'],['show vlan brief','VLANs and their members'],['show interface brief','Port status, mode and VLAN'],['show mac address-table','Which MACs were learned where'],['show ip interface brief','Gateways (SVIs) and their state'],['show ip route','Routing table'],['show static-channel-group','LAG members'],['ping 10.0.10.2','Test reachability from the core'],['do show …','Run show from config mode'],['interface sa1','Configure a LAG'],['interface vlan10','Configure a gateway'],['reload','Reboot (loses unsaved config!)']].map(([a,b])=>`<tr><td>${a}</td><td>${b}</td></tr>`).join('')}</table>
-<h3>Keys</h3><p>1–9 tools · R rotate · right-click or Esc cancels · Space pause · H airflow view · \` console · in the console: Tab completes, ↑/↓ history, Ctrl+Z back to #</p>
+<h3>Keys</h3><p>1–9, 0 tools · Delete demolish · R rotate · right-click or Esc cancels · Space pause · H airflow view · \` console · in the console: Tab completes, ↑/↓ history, Ctrl+Z back to #</p>
 <div class="row"><button class="btn pri" data-close>Back to the hall</button></div>`);
   $('#mbox').querySelector('[data-copy]').onclick=e=>{navigator.clipboard.writeText(MAN).then(()=>e.target.textContent='Copied',()=>e.target.textContent='Copy blocked')};
 }
@@ -678,6 +694,7 @@ cv.addEventListener('contextmenu',e=>{e.preventDefault();tool=null;render()});
 cv.addEventListener('click',e=>{
   const p=tileAt(e);if(!p)return;const c=cell(p.x,p.y);beep('click');
   if(tool==='sell'){demolish(p);return}
+  if(!leased(p.x)){sel=p;tab='ins';render();return}
   if(tool){if(c){sel=p;tab='ins';elSel=null;render();return}
     if(S.money<B[tool].c){toast('Not enough money','bad');return}
     if(tool==='rack'&&!rackNum()){toast('The core has 23 rack downlinks. That’s the limit for this hall','bad');return}
@@ -695,21 +712,30 @@ $('#tabs').onclick=e=>{const b=e.target.closest('button');if(!b)return;tab=b.dat
 document.addEventListener('click',e=>{const w=e.target.closest('[data-wiki]');if(w){e.preventDefault();e.stopPropagation();wikiModal(w.dataset.wiki)}},true);
 $('#panel').onclick=e=>{
   const b=e.target.closest('[data-act]');if(!b)return;const id=b.dataset.id,a=b.dataset.act;beep('click');
-  if(a==='acc'){const o=S.offers.find(x=>x.id==id);if(!o)return;if(o.ded){if(S.money<o.setup)return;S.money-=o.setup}o.st='pending';S.offers=S.offers.filter(x=>x!==o);S.contracts.push(o);toast(`Signed ${o.cust}. Go live within ${o.dl} days`,'ok');log(`Signed ${o.cust}`)}
+  if(a==='acc'){const o=S.offers.find(x=>x.id==id);if(!o)return;if(o.ded){const cst=Math.round(o.setup*(S.disc>=S.day?.7:1));if(S.money<cst)return;S.money-=cst}o.st='pending';S.offers=S.offers.filter(x=>x!==o);S.contracts.push(o);toast(`Signed ${o.cust}. Go live within ${o.dl} days`,'ok');log(`Signed ${o.cust}`)}
   else if(a==='dec')S.offers=S.offers.filter(x=>x.id!=id);
   else if(a==='go'){const r=S.racks[id];sel={x:r.x,y:r.y};tab='ins'}
   else if(a==='con'){openTerm(id);return}
-  else if(a==='ins')install(+id,b.dataset.r);
+  else if(a==='ins'){if(jobsOn()){const c=S.contracts.find(k=>k.id==id),r=S.racks[b.dataset.r];if(!plan(c,r))return toast('Not enough free U or switch ports in that rack','bad');queueJob({type:'install',key:'i'+id,cid:+id,rid:r.id,n:c.d.length,label:`Rack ${c.cust} kit in RACK-${r.n}`});toast(`Install job queued: ${c.cust}`,'info')}else install(+id,b.dataset.r)}
   else if(a==='demo'){if(sel)demolish(sel)}
-  else if(a==='isp'){const nx=ISP[S.isp+1];if(nx&&S.money>=nx.up){S.money-=nx.up;S.isp++;toast(`Upgraded to ${nx.n}`,'ok');log(`Fibre upgraded to ${nx.n}`)}}
+  else if(a==='isp'){const nx=ISP[S.isp+1];if(nx&&(!nx.req||S.tech[nx.req])&&S.money>=nx.up){S.money-=nx.up;S.isp++;toast(`Upgraded to ${nx.n}`,'ok');log(`Fibre upgraded to ${nx.n}`)}}
   else if(a==='rot'){const r=S.racks[cell(sel.x,sel.y).id];r.dir=(r.dir+(+b.dataset.d)+4)%4;if(S.mode==='academy')thermalStep(.3)}
-  else if(a==='upg'){const r=S.racks[cell(sel.x,sel.y).id],k=b.dataset.k;if(S.money<UPG[k].c)return;S.money-=UPG[k].c;if(k==='optic')r.optic=true;else r[k]=true;walkTo(r.x,r.y);toast(`${UPG[k].n} fitted to RACK-${r.n}`,'ok');resolveTickets();if(S.mode==='sandbox')S.money=1e7}
+  else if(a==='upg'){const r=S.racks[cell(sel.x,sel.y).id],k=b.dataset.k;if(S.money<UPG[k].c)return;S.money-=UPG[k].c;if(S.mode==='sandbox')S.money=1e7;
+    if(jobsOn()){queueJob({type:k==='optic'?'optic':'upg',key:k+r.id,k,rid:r.id,label:`${UPG[k].n} for RACK-${r.n}`});toast(`Job queued: ${UPG[k].n}`,'info')}
+    else{if(k==='optic')r.optic=true;else r[k]=true;walkTo(r.x,r.y);toast(`${UPG[k].n} fitted to RACK-${r.n}`,'ok');resolveTickets()}}
+  else if(a==='hire')hire(id);else if(a==='fire')fire(id);
+  else if(a==='wauto'){const w=S.staff.find(x=>x.id==id);w.auto[b.dataset.k]=!w.auto[b.dataset.k]}
+  else if(a==='jcancel'){const j=S.jobs.find(x=>x.id==id);if(j){const w=S.staff.find(x=>x.id===j.w);if(w){w.job=null;w.st='idle'}S.jobs=S.jobs.filter(x=>x!==j)}}
+  else if(a==='lease')buyLease();
+  else if(a==='maint'){const i=sel.y*GW+sel.x,c=cell(sel.x,sel.y);if(S.broken[i]){if(jobsOn())queueJob({type:'repair',key:'r'+i,idx:i,label:`Repair ${B[c.t].n}`});else{S.money-=600;delete S.broken[i];S.wear[i]=0;toast('Contractor repaired it: £600','ok')}}else{if(jobsOn())queueJob({type:'maint',key:'m'+i,idx:i,label:`Service ${B[c.t].n}`});else{S.money-=150;S.wear[i]=0;toast('Serviced: £150','ok')}}}
+  else if(a==='unplug'){const r=S.racks[cell(sel.x,sel.y).id];if(jobsOn())queueJob({type:'unplug',key:'u'+r.id,rid:r.id,label:`Remove rogue cable, RACK-${r.n}`});else{r.loop=null;toast('Rogue cable removed','ok')}resolveTickets()}
+  else if(a==='res'){researchModal();return}
   else if(a==='dev'){elSel=b.dataset.n;S.flags.elev=true}
   else if(a==='trace'){traceModal(+id);return}
-  else if(a==='auto'){const c=S.contracts.find(k=>k.id==id);if(S.mode==='career'){if(S.money<300)return toast('Not enough money','bad');S.money-=300}const sc=genScript(c);if(!sc)return;runScript(sc.r.id,sc.rack);runScript('core',sc.core);c.auto=true;scriptModal(sc);render();return}
+  else if(a==='auto'){const c=S.contracts.find(k=>k.id==id);if(S.mode==='career'&&!S.tech.ansible){if(S.money<300)return toast('Not enough money','bad');S.money-=300}const sc=genScript(c);if(!sc)return;runScript(sc.r.id,sc.rack);runScript('core',sc.core);c.auto=true;scriptModal(sc);render();return}
   else if(a==='thint'){const t=S.tickets.find(x=>x.id==id);if(t)t.showHint=true}
   else if(a==='events')S.events=!S.events;
-  else if(a==='sim'){const k=b.dataset.k;if(k==='cut')cut();else if(k==='grid')gridOutage();else if(k==='feed')feedMaint();else{const c=S.contracts.filter(x=>x.st==='live'&&x.rack);if(c.length){fault(pick(c),pick(['shut','vlan','trunk','svi']));toast('Fault injected. Check Tickets','warn')}else toast('Need a live customer first','warn')}}
+  else if(a==='sim'){const k=b.dataset.k;if(k==='cut')cut();else if(k==='grid')gridOutage();else if(k==='feed')feedMaint();else{const c=S.contracts.filter(x=>x.st==='live'&&x.rack);if(c.length){fault(pick(c),pick(['shut','vlan','trunk','svi','loop']));toast('Fault injected. Check Tickets','warn')}else toast('Need a live customer first','warn')}}
   else if(a==='lact'){LESSONS[S.lesson].acts[+b.dataset.i][1](H)}
   else if(a==='quiz'){openQuiz(S.lesson);return}
   else if(a==='lreset'){startLesson(S.lesson);return}
@@ -722,7 +748,7 @@ $('#modal').addEventListener('click',e=>{
   const m=e.target.closest('[data-m]');
   if(m){const k=m.dataset.m;beep('click');
     if(k==='cont'){S=loadSave();sessions={};activeSess=null;closeModal();speed=1;setSpeedUI();render()}
-    else if(k==='career'||k==='sandbox'){fresh(k);closeModal();speed=1;setSpeedUI();save();render();if(k==='career')setTimeout(manual,300)}
+    else if(k==='career'||k==='sandbox')careerSetup(k)
     else if(k==='acad')acadMenu();else if(k==='wiki')wikiModal();else if(k==='title')titleScreen();return}
   const l=e.target.closest('[data-l]');if(l){startLesson(+l.dataset.l);return}
   const qa=e.target.closest('[data-qa]');if(qa){const j=+qa.dataset.qa;if(QZ.order[QZ.q][j].ok){QZ.score++;beep('ok')}else beep('bad');quizStep(j);return}
@@ -733,7 +759,7 @@ function setSpeedUI(){document.querySelectorAll('[data-sp]').forEach(x=>x.classL
 $('#speed').addEventListener('click',e=>{const b=e.target.closest('[data-sp]');if(!b)return;if(S.mode==='academy'){toast('Time is paused in the Academy. Temperatures still update.','info');return}speed=+b.dataset.sp;setSpeedUI()});
 $('#bHeat').onclick=()=>{heat=!heat;$('#bHeat').classList.toggle('on',heat)};
 $('#bMan').onclick=manual;$('#bWiki').onclick=()=>wikiModal();$('#bKit').onclick=toolsModal;$('#bMenu').onclick=()=>{save();titleScreen()};
-$('#bSnd').onclick=()=>{sound=!sound;$('#bSnd').textContent=sound?'Sound on':'Sound off';$('#bSnd').classList.toggle('on',sound);beep('ok')};
+$('#bSet').onclick=()=>settingsModal();$('#bStats').onclick=()=>statsModal();$('#bRnd').onclick=()=>researchModal();
 document.addEventListener('keydown',e=>{
   if(e.target===tinp||e.target.tagName==='INPUT')return;
   if(e.key==='Escape'){if(modalOpen()&&!$('#mbox').classList.contains('title'))closeModal();else{tool=null;render()}return}
@@ -742,7 +768,8 @@ document.addEventListener('keydown',e=>{
   if(e.key===' '){e.preventDefault();if(S.mode!=='academy'){speed=speed?0:1;setSpeedUI()}return}
   if(e.key==='h'||e.key==='H'){$('#bHeat').click();return}
   if(e.key==='r'||e.key==='R'){rot=(rot+1)%4;render();return}
-  const n=+e.key;if(n>=1&&n<=TOOLS.length){const t=TOOLS[n-1];tool=tool===t?null:t;render()}
+  if(e.key==='Delete'||e.key==='Backspace'){tool=tool==='sell'?null:'sell';render();return}
+  if(/^[0-9]$/.test(e.key)){const n=e.key==='0'?10:+e.key;const t=TOOLS.filter(k=>k!=='sell')[n-1];if(t&&!(B[t].req&&!S.tech[B[t].req])){tool=tool===t?null:t;render()}}
 });
 
 /* ================= loop ================= */
@@ -750,7 +777,7 @@ let last=performance.now();
 function loop(now){
   const dt=Math.min(200,now-last);last=now;frame++;
   if(S.mode==='academy'){if(now-lastAcad>1000&&!modalOpen()){lastAcad=now;lessonTick()}$('#dayb').style.width='0'}
-  else{if(speed&&!modalOpen()&&!S.over){acc+=dt*speed;if(acc>=DAYMS){acc-=DAYMS;day()}}$('#dayb').style.width=(acc/DAYMS*100)+'%'}
+  else{if(speed&&!modalOpen()&&!S.over){acc+=dt*speed;staffTick(dt*speed/1000);if(acc>=DAYMS){acc-=DAYMS;day()}}$('#dayb').style.width=(acc/DAYMS*100)+'%';
+    if(frame%30===0&&(tab==='staff'||tab==='ins'))renderPanel()}
   draw();requestAnimationFrame(loop);
 }
-fresh('career');render();requestAnimationFrame(loop);titleScreen();

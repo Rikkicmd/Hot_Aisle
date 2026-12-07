@@ -138,6 +138,7 @@ function helpText(ss){
 function physUp(d,p){
   if(d.kind==='core')return p===24||!!rackByNum(p);
   const r=d.r;if(p===24)return r.optic!==false;if(p===23)return true;
+  if(r.loop&&(p===r.loop.a||p===r.loop.b))return!S.outage&&!r.pwrOff;
   const dv=r.devs.find(x=>x.p===p);return!!dv&&!S.outage&&!r.pwrOff&&r.temp<=45;
 }
 function showCmd(d,t,say){
@@ -167,10 +168,11 @@ function showCmd(d,t,say){
     const rows=['% LAG Maximum : 32'];gs.forEach(g=>{rows.push(`% Static Aggregator: sa${g}`,'% Member:');Object.entries(cf.ports).forEach(([p,q])=>{if(q.g==g)rows.push(`   port1.0.${p}${physUp(d,+p)&&!q.s?'':'  (link down)'}`)})});return say(...rows)}
   if(isw(k,'lldp',2)){const rows=['Local Port   Neighbor (System Name)       Neighbor Port','===========  ===========================  ============='];
     if(d.kind==='rack'){d.r.devs.slice().sort((a,b)=>a.p-b.p).forEach(x=>{if(physUp(d,x.p))rows.push(`port1.0.${x.p}`.padEnd(13)+x.n.padEnd(29)+'eth0')});
+      if(d.r.loop){const L=d.r.loop;rows.push(`port1.0.${L.a}`.padEnd(13)+d.sw.run.host.padEnd(29)+`port1.0.${L.b}`,`port1.0.${L.b}`.padEnd(13)+d.sw.run.host.padEnd(29)+`port1.0.${L.a}`)}
       rows.push('port1.0.23'.padEnd(13)+S.core.sw.run.host.padEnd(29)+`port1.0.${d.r.n} (bundle)`);if(d.r.optic!==false)rows.push('port1.0.24'.padEnd(13)+S.core.sw.run.host.padEnd(29)+`port1.0.${d.r.n}`)}
     else{for(let n=1;n<=23;n++){const r=rackByNum(n);if(r)rows.push(`port1.0.${n}`.padEnd(13)+r.sw.run.host.padEnd(29)+'port1.0.24')}rows.push('port1.0.24'.padEnd(13)+'isp-pe-01'.padEnd(29)+'xe-0/0/7')}
     return say(...rows)}
-  if(isw(k,'mac',2)){const rows=['VLAN  Port         MAC Address      Type','====  ===========  ===============  =======',...macTable(d).map(e=>String(e.v).padEnd(6)+e.p.padEnd(13)+e.mac.padEnd(17)+'dynamic')];return say(...rows)}
+  if(isw(k,'mac',2)){const rows=['VLAN  Port         MAC Address      Type','====  ===========  ===============  =======',...macTable(d).map(e=>String(e.v).padEnd(6)+e.p.padEnd(13)+e.mac.padEnd(17)+(e.t||'dynamic'))];return say(...rows)}
   if(isw(k,'system',2)||isw(k,'environment',3)){
     if(d.kind==='core')return say('Inlet temperature : 21.0 C OK','PSU 1 / PSU 2     : OK / OK','Fans              : OK');
     const r=d.r;return say(`Inlet temperature : ${r.temp.toFixed(1)} C ${r.temp>45?'CRITICAL':r.temp>27?'ABOVE ASHRAE RECOMMENDED':'OK'}`,`Rack heat load    : ${rackHeat(r).toFixed(2)} kW`,`Cooling allocated : ${(coolAlloc()[r.id]||0).toFixed(2)} kW`,`Airflow           : ${airTxt(r)}`,`PDU A / PDU B     : ${r.pwrOff?'FAIL':'OK'} / ${r.dual?(r.pwrOff?'FAIL':'OK'):'not fitted'}`)}
@@ -180,7 +182,7 @@ function showCmd(d,t,say){
 function macTable(d){
   const out=[];
   const rackSide=(r,dv)=>{const cf=r.sw.run,q=cf.ports[dv.p];if(q.s||q.g||q.m!=='access'||!physUp({kind:'rack',r},dv.p))return null;return q.v};
-  if(d.kind==='rack'){d.r.devs.forEach(dv=>{const v=rackSide(d.r,dv);if(v!==null)out.push({v,p:`port1.0.${dv.p}`,mac:macOf(dv.n)})});}
+  if(d.kind==='rack'){d.r.devs.forEach(dv=>{const v=rackSide(d.r,dv);if(v!==null){out.push({v,p:`port1.0.${dv.p}`,mac:macOf(dv.n)});if(d.r.loop&&loopOn(d.r)&&d.r.loop.v===v)[d.r.loop.a,d.r.loop.b].forEach(lp=>out.push({v,p:`port1.0.${lp}`,mac:macOf(dv.n),t:'FLAPPING'}))}})}
   else{racks().forEach(r=>{if(r.n>23)return;const cf=r.sw.run,u=uplinkObj(r),cq=S.core.sw.run.ports[r.n];
     if(!uplinkUp(r))return;
     r.devs.forEach(dv=>{const v=rackSide(r,dv);if(v===null||!cf.vlans[v]||!carries(u,v)||!carries(cq,v)||!S.core.sw.run.vlans[v])return;out.push({v,p:`port1.0.${r.n}`,mac:macOf(dv.n)})})})}

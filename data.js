@@ -5,9 +5,11 @@ const DX=[0,-1,0,1],DY=[1,0,-1,0],DIRN=['south','west','north','east'];
 const B={
   rack:{n:'Rack + switch',c:2500,cat:'Racks',d:'42U cabinet with a 24-port HA-24 top-of-rack switch. Ports 1–22 for kit, 23–24 uplink to the core. Press R to rotate before placing: the LED side is the front (air intake).'},
   cool:{n:'CRAC unit',c:3000,cat:'Cooling',cap:14,r:2,d:'Computer Room Air Conditioner. Shares 14 kW of cooling between racks within 2 tiles. Works best when racks form proper hot and cold aisles.'},
+  inrow:{n:'In-row cooler',c:2200,cat:'Cooling',cap:10,r:1,req:'inrow',d:'Sits right next to the racks. 10 kW of cooling for racks within 1 tile, and cheaper to run than a CRAC. Needs the In-row cooling research.'},
   power:{n:'Power feed',c:4000,cat:'Power',kw:25,d:'A 25 kW utility feed. Two or more feeds let racks run A+B PDUs.'},
   ups:{n:'UPS',c:3500,cat:'Power',kw:30,d:'30 kW of battery. Bridges blips and the seconds a generator needs to start, but only lasts minutes.'},
   gen:{n:'Generator',c:6000,cat:'Power',kw:40,d:'40 kW diesel generator. Takes over in a long grid outage once the UPS has bridged the start-up gap.'},
+  solar:{n:'Solar inverter',c:5000,cat:'Power',kw:4,req:'solar',d:'Rooftop solar feeding an inverter. Offsets around 4 kW of grid energy on a sunny day, so lower bills. Needs the Solar research.'},
   fire:{n:'Fire suppression',c:2000,cat:'Safety',r:4,d:'Early smoke detection plus clean-agent gas suppression covering 4 tiles.'},
   cctv:{n:'CCTV camera',c:800,cat:'Security',sec:1,d:'+1 security score.'},
   access:{n:'Access door',c:1500,cat:'Security',sec:2,d:'Card + PIN access control. +2 security score.'},
@@ -40,7 +42,7 @@ const TPL=[
   {c:'Gullwing Airlines',t:'GULL',d:['fw','s2','s2','s2','s2','st','st'],mbps:1500,ups:1,dual:1,lag:1,rep:75},
   {c:'Quasar Exchange',t:'QSRX',d:['fw','fw','s2','s2','s2','s2','s2','s2'],mbps:2000,sec:7,ups:1,dual:1,lag:1,rep:82}
 ];
-const ISP=[{n:'1 Gbps fibre',mbps:1000,day:40,up:0},{n:'10 Gbps fibre',mbps:10000,day:150,up:15000},{n:'40 Gbps dual fibre',mbps:40000,day:450,up:60000}];
+const ISP=[{n:'1 Gbps fibre',mbps:1000,day:40,up:0},{n:'10 Gbps fibre',mbps:10000,day:150,up:15000},{n:'40 Gbps dual fibre',mbps:40000,day:450,up:60000},{n:'100 Gbps diverse fibre',mbps:100000,day:900,up:120000,req:'fibre100'}];
 
 /* ---------- IP helpers ---------- */
 const ip2n=s=>{const p=String(s).split('.');if(p.length!==4)return null;const v=p.map(x=>/^\d{1,3}$/.test(x)?+x:-1);if(v.some(x=>x<0||x>255))return null;return((v[0]*16777216)+(v[1]<<16)+(v[2]<<8)+v[3])>>>0};
@@ -98,7 +100,18 @@ const GLOSS=[
  ['ping','Ping','IP','Sends an ICMP echo request and waits for a reply. It proves the whole path works in both directions. "Destination Host Unreachable" means the router has a route but cannot reach the host.'],
  ['bw','Bandwidth','Networking','How much data a link can carry per second: Mbps or Gbps. 1 Gbps = 1000 Mbps. Customers buy a committed amount and you must have the upstream capacity.'],
  ['optic','Optics (SFP)','Networking','Small pluggable transceivers that turn electrical signals into light for fibre. They do fail, which is one reason uplinks come in pairs.'],
- ['btu','BTU/h','Cooling','A unit of heat often used for cooling. 1 kW of IT load produces about 3,412 BTU per hour.']
+ ['btu','BTU/h','Cooling','A unit of heat often used for cooling. 1 kW of IT load produces about 3,412 BTU per hour.'],
+ ['loop','Switching loop / broadcast storm','Networking','If two ports on the same VLAN are cabled together, broadcast frames go round and round forever, multiplying each time. The switch melts down. Spanning tree normally blocks the loop; without it, find the cable and shut one end.'],
+ ['ddos','DDoS attack','Operations','Distributed Denial of Service: floods of junk traffic from thousands of machines aimed at one target. Options are to absorb it with spare capacity, scrub it through a filtering service, or null-route the victim so the rest of the network survives.'],
+ ['dcim','DCIM','Operations','Data Centre Infrastructure Management software. It watches power, cooling, space and assets in one place and warns you before things fail.'],
+ ['inrow','In-row cooling','Cooling','Cooling units that sit in the row of racks instead of round the room edge. Short air paths mean they handle dense racks efficiently.'],
+ ['liquid','Direct liquid cooling','Cooling','Coolant is piped to cold plates on the CPUs and GPUs, carrying most of the heat away as liquid. Essential for modern AI racks that would overwhelm air cooling.'],
+ ['freecool','Free cooling','Cooling','Using cold outside air or water to cool the hall instead of running compressors, whenever the weather allows. A big lever for PUE in the UK climate.'],
+ ['liion','Lithium-ion UPS','Power','Li-ion batteries are smaller, lighter, last longer and lose less energy than traditional lead-acid UPS batteries.'],
+ ['dr','Demand response','Power','Getting paid by the grid operator to cut your load for a short time when the grid is under stress.'],
+ ['iso','ISO/IEC 27001','Operations','The international standard for information security management. Colocation customers often require their provider to be certified, and auditors check physical security, procedures and records.'],
+ ['ppm','Planned preventive maintenance','Operations','Servicing equipment on a schedule before it breaks. Cheaper than emergency repairs and far cheaper than outages.'],
+ ['wear','MTBF','Operations','Mean Time Between Failures: the average running time before a component fails. As equipment ages without servicing, failures get more likely.']
 ];
 const WIKI=Object.fromEntries(GLOSS.map(g=>[g[0],g]));
 
