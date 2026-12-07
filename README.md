@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/screenshots/banner.png" alt="Hot Aisle — build a data centre, hire a crew, wire it, keep it alive" width="100%">
+  <img src="docs/screenshots/banner.png" alt="Hot Aisle — build a data centre, hire a crew, configure it, keep it alive" width="100%">
 </p>
 
 # Hot Aisle

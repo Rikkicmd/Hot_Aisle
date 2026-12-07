@@ -547,7 +547,7 @@ function closeModal(){$('#modal').hidden=true}
 const modalOpen=()=>!$('#modal').hidden;
 function titleScreen(){
   const sv=loadSave(),p=prog(),done=Object.keys(p).length;
-  modal(`<div class="ttl"><div class="big"><span class="c">HOT</span><span class="h">AISLE</span></div><p class="tag2">Build a data centre. Wire it. Keep it alive.</p>
+  modal(`<div class="ttl"><div class="big"><span class="c">HOT</span><span class="h">AISLE</span></div><p class="tag2">Build a data centre. Configure it. Keep it alive.</p>
   <div class="menu">
    ${sv?`<button class="mi pri" data-m="cont"><b>Continue</b><span>${sv.mode==='sandbox'?'Sandbox':'Career'} · day ${sv.day}${sv.mode==='career'?' · '+fm(sv.money):''}</span></button>`:''}
    <button class="mi" data-m="career"><b>New career</b><span>Pick a difficulty and which systems you want: staff, R&D, expansion, energy market, failures, incidents. Reach Tier IV.</span></button>
