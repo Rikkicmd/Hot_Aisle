@@ -12,6 +12,12 @@ Hot Aisle runs entirely in the browser: plain HTML, CSS and JavaScript, no build
 
 > Created by **Rikki Keene** · © 2026 Rikki Keene
 
+<p align="center">
+  <a href="https://github.com/Rikkicmd/Hot_Aisle/archive/refs/heads/main.zip"><b>⬇ Download Hot Aisle (.zip)</b></a>
+</p>
+
+Unzip it and open `index.html` in your browser. Nothing to install.
+
 ---
 
 ## Contents
@@ -382,7 +388,9 @@ Settings also covers sound, CRT scanlines, staff name tags, particle effects, re
 
 There's nothing to install.
 
-**Locally:** download or clone the repo and open `index.html` in a modern browser (Chrome, Edge, Firefox, Safari).
+**Download:** [**Hot Aisle (.zip)**](https://github.com/Rikkicmd/Hot_Aisle/archive/refs/heads/main.zip), then unzip it and open `index.html` in a modern browser (Chrome, Edge, Firefox, Safari). The zip always has the latest version.
+
+**Or clone it:**
 
 ```bash
 git clone https://github.com/Rikkicmd/Hot_Aisle.git
